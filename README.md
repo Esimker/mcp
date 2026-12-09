@@ -1,145 +1,145 @@
 # esimker MCP server
 
-[esimker](https://esimker.com) sells prepaid travel **data** eSIMs for 38
-destinations - countries and a few regions - with no account needed: an order
-lives behind a secret link, the eSIM arrives as a QR code / LPA activation code
-within about a minute of payment. Prices in USD from $1.00. Data only: no
-phone numbers, no SMS, no voice. Payment today is crypto (BTC, ETH, TRX,
-USDT); cards are not live yet.
+[esimker](https://esimker.com) sells prepaid travel data eSIMs for countries,
+regions and global coverage. Buy as a guest and keep the private order link.
+Once the eSIM is ready, the order page shows its QR code and installation steps.
+The plans provide mobile data only.
 
-This repository holds what an AI agent needs to use the store: the
-[skill](skills/esimker/SKILL.md) (`npx skills add Esimker/mcp`)
-and the listing metadata of the MCP server. The server itself runs at
-esimker.com, over the same API the storefront uses.
+The hosted MCP server uses the same API as the storefront. This repository
+contains the [Agent Skill](skills/esimker/SKILL.md) and MCP Registry metadata.
 
-## The MCP server
+## Connect
 
-- URL: `https://esimker.com/api/mcp` - Streamable HTTP, stateless, no OAuth.
-- Credential: none for the catalogue, the checkout flow and minting a wallet;
-  the four wallet tools read the wallet code from `Authorization: Bearer <code>`.
-- Guide: https://esimker.com/agents · `llms.txt`: https://esimker.com/llms.txt ·
-  OpenAPI: https://esimker.com/api/openapi.json (Swagger: https://esimker.com/api/docs)
+Use `https://esimker.com/api/mcp` as a stateless Streamable HTTP endpoint.
+Browsing, checkout and creating a wallet work without credentials. Reading,
+funding and spending a wallet require `Authorization: Bearer <wallet code>`.
 
-### Connect
+### Claude Code
 
-```
-# Claude Code
+Run one of these commands, depending on whether you need wallet access:
+
+```sh
 claude mcp add --transport http esimker https://esimker.com/api/mcp
-claude mcp add --transport http esimker https://esimker.com/api/mcp --header "Authorization: Bearer <wallet code>"
-
-# Cursor, VS Code, Windsurf and other JSON configs
-{ "mcpServers": { "esimker": { "url": "https://esimker.com/api/mcp",
-                               "headers": { "Authorization": "Bearer <wallet code>" } } } }
-
-# Claude Desktop and claude.ai: Settings → Connectors → Add custom connector → the URL above
+claude mcp add --transport http esimker https://esimker.com/api/mcp \
+  --header "Authorization: Bearer <wallet code>"
 ```
 
-A custom connector of Claude.ai / Claude Desktop sends no headers: the
-catalogue, the checkout flow and `create_wallet` work there; the wallet tools
-need a client that can send the `Authorization` header (Claude Code, Cursor,
-VS Code, agents built on the SDKs).
+### Claude.ai and Claude Desktop
+
+Add a custom connector under **Customize → Connectors** and enter the endpoint
+URL. Select **No sign-in** for guest checkout. For wallet access, if your client
+offers **API key** sign-in, choose **Authorization: Bearer** and enter the
+wallet code as the key. Use a private connector for a personal wallet.
+
+[Claude custom connector setup](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+
+### VS Code and other clients
+
+Use `mcp.json` in your VS Code user profile or `.vscode/mcp.json` in a
+workspace:
+
+```json
+{
+  "servers": {
+    "esimker": {
+      "type": "http",
+      "url": "https://esimker.com/api/mcp"
+    }
+  }
+}
+```
+
+For wallet access, add an `Authorization` header using your client's
+credential storage. In VS Code, use a password input and reference it as
+`Bearer ${input:esimker-wallet-code}`. Keep the wallet code out of shared
+configuration.
+
+[VS Code MCP configuration](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 
 ### Install the skill
 
-```
+```sh
 npx skills add Esimker/mcp
 ```
 
-The skill tells the agent how to connect, which path to take (a person pays
-at a checkout link, or the agent buys from a prepaid wallet) and the rules:
-confirm the price with the person, keep the wallet code and the order token
-private, reuse `client_ref` on a retry.
+The skill covers checkout, wallet purchases and top-ups. For direct HTTPS
+calls, use the [agent guide](https://esimker.com/agents) and
+[OpenAPI schema](https://esimker.com/api/openapi.json).
+
+## Buy with a checkout link
+
+1. Call `search_destinations` and `get_plans`. Confirm the destination, plan
+   and total USD price with the buyer. Check `location_codes` for coverage.
+2. Call `get_payment_methods` and choose an enabled method. Use
+   `payment_method: "paypal"` for PayPal checkout, including card payment
+   where PayPal offers it, or `"crypto"` for a crypto invoice. Use
+   `"card"` only when the tool lists it separately.
+3. Call `create_checkout` with the selected `plan_id` and payment method.
+   Give the buyer `checkout_url` and keep the token and `order_url` private.
+   Each call creates a new order. Reuse an open checkout link.
+4. After the buyer pays, poll `get_order(token)` about every 10 seconds.
+   When `status` is `ready`, share `order_url` with the buyer. The response
+   includes the LPA activation string at `esim.activation_code` for a new eSIM.
+
+For a Daily Unlimited plan, `retail` is the daily price. Multiply it by
+`period_num` (1–365 days, default 7) before confirming the total. For a top-up,
+use `list_topups(iccid)` and pass the chosen `plan_id` with `topup_iccid`.
+
+## Buy from a prepaid wallet
+
+1. Call `create_wallet(accept_terms=true)` after accepting the
+   [terms](https://esimker.com/terms). It returns the 32-character hex code
+   and its 12-word equivalent once. Store them as credentials. The wallet
+   code cannot be recovered.
+2. Send the code as `Authorization: Bearer <wallet code>` on calls to
+   `get_wallet`, `create_deposit`, `get_deposit` and `purchase_esim`.
+   Read current deposit limits, bonus tiers and cashback from `get_wallet`.
+3. If you need funds, call `create_deposit` with an enabled method.
+   For a direct crypto transfer, pass `payment_method: "crypto"` and
+   a provider currency code such as `USDTTRC`. Send the exact `pay.amount`
+   to `pay.address` on `pay.network` before `pay.expires_at` if returned.
+   For hosted payment, use `checkout_url`, including for PayPal deposits.
+4. Poll `get_deposit(deposit.token)` about every 30 seconds after payment
+   until the status is `paid`. Once the balance covers the confirmed total,
+   call `purchase_esim(plan_id, client_ref)`. Reuse the same `client_ref`
+   for retries so the wallet is charged once. Check `get_order` for delivery.
+
+A wallet balance can be spent on eSIM orders. Treat the wallet code and backup
+phrase, order token, order link and activation code as private. Buyers can link
+the wallet to an optional [esimker account](https://esimker.com/account).
 
 ## Tools
 
-Without a credential:
+| Tool | Purpose | Wallet code |
+| --- | --- | --- |
+| `search_destinations(query)` | Find destinations by name, slug or ISO code. Omit the query to list them all. | |
+| `get_plans(slug)` | Read plans, coverage and current prices. Use `plans[].id` as `plan_id`. | |
+| `get_payment_methods()` | List enabled methods and gateways. | |
+| `create_checkout(plan_id, …)` | Create an unpaid order with `token`, `checkout_url` and `order_url`. | |
+| `get_order(token)` | Read the status and activation details of an order. | |
+| `list_topups(iccid)` | List plans compatible with an existing esimker eSIM. | |
+| `get_usage(iccid)` | Read remaining data and eSIM status. | |
+| `create_wallet(accept_terms)` | Create a wallet and return its code and phrase once. | |
+| `get_wallet()` | Read the balance, deposit rules, ledger, orders and deposits. | Required |
+| `create_deposit(amount_usd, …)` | Open a deposit and get a hosted link or direct crypto payment details. | Required |
+| `get_deposit(token)` | Check whether a wallet deposit has been credited. | Required |
+| `purchase_esim(plan_id, client_ref, …)` | Charge the wallet and return the order. The same `client_ref` returns the existing order. | Required |
 
-| Tool | What it does |
-| --- | --- |
-| `search_destinations(query)` | destinations by name in any of 18 languages, the slug or the ISO code |
-| `get_plans(slug)` | the plans of one destination, with the `plan_id` |
-| `get_payment_methods()` | which of crypto, card and wallet are open right now |
-| `create_checkout(plan_id, …)` | an order for a person to pay: `checkout_url` and `order_url` |
-| `get_order(token)` | the status and, when ready, the activation code |
-| `list_topups(iccid)` | top-ups that fit an eSIM esimker issued |
-| `get_usage(iccid)` | remaining data |
-| `create_wallet(accept_terms)` | mint a prepaid wallet: the code and the 12-word phrase, shown once |
-
-With the wallet code (`Authorization: Bearer <code>`):
-
-| Tool | What it does |
-| --- | --- |
-| `get_wallet()` | the balance, the deposit rules, the ledger and the order links |
-| `create_deposit(amount_usd, currency)` | a top-up: the coin address, the exact amount, the address's expiry |
-| `get_deposit(token)` | pending → paid; poll it after sending |
-| `purchase_esim(plan_id, client_ref, …)` | charge the wallet and issue at once; idempotent by `client_ref` |
-
-## Two ways to buy
-
-**For a person who pays** - no credential:
-`search_destinations` → `get_plans` → `create_checkout` → hand `checkout_url`
-to the person → `get_order(token)` until `status` is `ready` → show the person
-`order_url`.
-
-**Autonomously, from the prepaid wallet:**
-
-1. `create_wallet(accept_terms=true)` - returns the secret once: `code`
-   (32 hex characters) and the same secret as a 12-word `phrase`. Save the
-   code; there is no recovery and no identity to prove.
-2. Send the code as `Authorization: Bearer <code>` on every wallet call.
-3. `create_deposit(amount_usd, currency)` - `pay` in the answer is the coin
-   address, the exact amount (network fee included) and the expiry, about 15
-   minutes. Send exactly that amount; `checkout_url` is the hosted page for a
-   person.
-4. `get_deposit(token)` until `paid`; the balance moves when the network
-   confirms.
-5. `purchase_esim(plan_id, client_ref)` - the order comes back paid; a retry
-   with the same `client_ref` returns the same order without a second charge.
-6. `get_order(token)` until `ready`; `esim.activation_code` is the LPA string.
-
-Money rules (read the live values from `get_wallet`): the first deposit from
-$10, later ones from $1, up to $1000 per deposit; crypto deposits earn +2%
-from $25, +3% from $50, +5% from $100 (capped at $25); every purchase returns
-3% cashback. A wallet balance is spent on eSIMs and never paid back out.
-
-## Rules and limits
-
-- Confirm the destination, the plan and the price with the person before
-  `create_checkout` or `purchase_esim`. An eSIM that has not been installed
-  can be refunded in full; an installed or used one is consumed.
-- The wallet code, the order token and the activation code are secrets: keep
-  the code where you keep credentials, show `order_url` to the buyer only,
-  never log them. A lost wallet code cannot be recovered.
-- `daily_unlimited` plans are priced per day: pass `period_num` (1-365,
-  default 7), the amount is price × days. Regional plans list the countries
-  they cover in `location_codes`.
-- Limits: 60 requests a minute per IP on the endpoint (429 with
-  `Retry-After`); 10 orders a minute per IP; 5 wallet creations or deposits a
-  minute per IP; one wallet pays for at most 50 orders in 24 hours. A 403
-  means the caller's jurisdiction is embargoed - tell the person, do not
-  retry. A 402 is a short balance.
-- Acceptable use: buying through the API, the MCP server or a wallet for your
-  own use, or for the person you act for, is allowed; automated bulk
-  purchasing for resale needs the reseller API
-  (https://esimker.com/agents#wallet).
-
-## Accounts
-
-esimker has optional accounts for people (an email and a password,
-https://esimker.com/account): a buyer's orders and wallets in one place. The
-MCP server has no account tools and an agent needs no account - it keeps the
-order token and the wallet code. A person who wants the agent's purchases in
-their account links the wallet there with its code; the wallet goes on working
-by the code alone.
+If an order or deposit reports `payment_held`, contact support before
+attempting another payment. On HTTP 429, back off and honor `Retry-After` when
+present. Guest checkout and wallet purchases are for personal use or for a
+buyer you act for. Bulk purchasing for resale uses the
+[reseller API](https://esimker.com/agents#wallet).
 
 ## Support
 
-info@esimker.com - send the order token or the wallet's `ref` (a public
-handle like `W-3F9A2C1D`), never the wallet code. The fine print:
-[terms](https://esimker.com/terms), [refund policy](https://esimker.com/refund),
-[acceptable use](https://esimker.com/aup).
+Contact [esimker support](https://esimker.com/contacts) at
+`support@esimker.com`. Share the order token or the wallet's public `ref`
+in the support request and keep the wallet code and phrase private.
+See the [refund policy](https://esimker.com/refund) and
+[acceptable use policy](https://esimker.com/aup).
 
 ## License
 
-MIT - for the contents of this repository (the skill and the metadata). The
-esimker service itself is governed by its terms.
+This repository's contents are MIT-licensed. The hosted service is subject
+to the [esimker terms](https://esimker.com/terms).
